@@ -203,12 +203,13 @@ func parseProcessNames(data string) (map[int]string, error) {
 }
 
 type monitor struct {
-	name      string
-	threshold float64
-	allNames  bool
-	previous  map[uint64]client
-	last      time.Time
-	active    map[int]time.Time
+	name              string
+	threshold         float64
+	allNames          bool
+	previous          map[uint64]client
+	last              time.Time
+	active            map[int]time.Time
+	hadActiveBefore   bool
 }
 
 func (m *monitor) observe(now time.Time, current map[uint64]client, out io.Writer) error {
@@ -245,6 +246,8 @@ func (m *monitor) observe(now time.Time, current map[uint64]client, out io.Write
 			totals[pid] = 0
 		}
 	}
+	
+	var anyAboveThreshold bool
 	for pid, gpuTime := range totals {
 		percent := gpuTime / float64(elapsed) * 100
 		start, active := m.active[pid]
@@ -255,13 +258,26 @@ func (m *monitor) observe(now time.Time, current map[uint64]client, out io.Write
 				return err
 			}
 			m.active[pid] = now
+			anyAboveThreshold = true
 		} else if percent <= m.threshold && active {
 			if _, err := fmt.Fprintf(out, "%s %s (pid %d) GPU %.2f%%: stopped; duration %s\n", stamp, processName, pid, percent, formatDuration(now.Sub(start))); err != nil {
 				return err
 			}
 			delete(m.active, pid)
+		} else if active {
+			anyAboveThreshold = true
 		}
 	}
+	
+	// Emit beep if no processes are above threshold and we had active processes
+	if !anyAboveThreshold && len(m.active) == 0 && m.hadActiveBefore {
+		if err := beep(); err != nil {
+			// Log the error but don't fail
+			fmt.Fprintf(os.Stderr, "obsduration: beep failed: %v\n", err)
+		}
+	}
+	
+	m.hadActiveBefore = anyAboveThreshold
 	m.previous, m.last = current, now
 	return nil
 }
@@ -269,6 +285,11 @@ func (m *monitor) observe(now time.Time, current map[uint64]client, out io.Write
 func formatDuration(d time.Duration) string {
 	hundredths := d / (10 * time.Millisecond)
 	return fmt.Sprintf("%d:%02d:%02d.%02d", hundredths/360000, hundredths/6000%60, hundredths/100%60, hundredths%100)
+}
+
+func beep() error {
+	cmd := exec.Command("osascript", "-e", "beep")
+	return cmd.Run()
 }
 
 func run(opts options, out io.Writer) error {

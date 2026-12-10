@@ -73,7 +73,7 @@ func TestProcessNames(t *testing.T) {
 }
 
 func TestTransitions(t *testing.T) {
-	m := monitor{name: "OBS", threshold: 25, allNames: false, active: make(map[int]time.Time)}
+	m := monitor{name: "OBS", threshold: 25, allNames: false, active: make(map[int]time.Time), hadActiveBefore: false}
 	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	var out bytes.Buffer
 	observe := func(offset time.Duration, clients map[uint64]client) {
@@ -100,7 +100,7 @@ func TestTransitions(t *testing.T) {
 }
 
 func TestCounterDecreaseAndDuration(t *testing.T) {
-	m := monitor{name: "OBS", threshold: 25, allNames: false, active: make(map[int]time.Time)}
+	m := monitor{name: "OBS", threshold: 25, allNames: false, active: make(map[int]time.Time), hadActiveBefore: false}
 	var out bytes.Buffer
 	now := time.Now()
 	if err := m.observe(now, map[uint64]client{1: {1, "OBS", 5e9}}, &out); err != nil {
@@ -122,7 +122,7 @@ type failingWriter struct{}
 func (failingWriter) Write([]byte) (int, error) { return 0, fmt.Errorf("write failed") }
 
 func TestOutputError(t *testing.T) {
-	m := monitor{name: "OBS", threshold: 25, allNames: false, active: make(map[int]time.Time)}
+	m := monitor{name: "OBS", threshold: 25, allNames: false, active: make(map[int]time.Time), hadActiveBefore: false}
 	now := time.Now()
 	if err := m.observe(now, map[uint64]client{1: {1, "OBS", 0}}, failingWriter{}); err != nil {
 		t.Fatal(err)
@@ -133,7 +133,7 @@ func TestOutputError(t *testing.T) {
 }
 
 func TestAllNames(t *testing.T) {
-	m := monitor{name: "", threshold: 25, allNames: true, active: make(map[int]time.Time)}
+	m := monitor{name: "", threshold: 25, allNames: true, active: make(map[int]time.Time), hadActiveBefore: false}
 	var out bytes.Buffer
 	now := time.Now()
 	if err := m.observe(now, map[uint64]client{1: {10, "OBS", 1e9}, 2: {11, "Safari", 2e9}}, &out); err != nil {
@@ -148,3 +148,32 @@ func TestAllNames(t *testing.T) {
 		t.Fatalf("expected both processes to start, got: %s", got)
 	}
 }
+
+func TestBeepOnAllStop(t *testing.T) {
+	m := monitor{name: "OBS", threshold: 25, allNames: false, active: make(map[int]time.Time), hadActiveBefore: false}
+	var out bytes.Buffer
+	now := time.Now()
+	
+	// First observe: establish baseline (no output yet)
+	if err := m.observe(now, map[uint64]client{1: {10, "OBS", 1e9}}, &out); err != nil {
+		t.Fatal(err)
+	}
+	
+	// Second observe: process starts (goes above threshold)
+	if err := m.observe(now.Add(time.Second), map[uint64]client{1: {10, "OBS", 1300000000}}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "started") {
+		t.Fatalf("expected start message, got: %s", out.String())
+	}
+	
+	// Third observe: process stops (goes below threshold) - should trigger beep
+	out.Reset()
+	if err := m.observe(now.Add(2*time.Second), map[uint64]client{1: {10, "OBS", 1300000000}}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "stopped") {
+		t.Fatalf("expected stop message, got: %s", out.String())
+	}
+}
+
