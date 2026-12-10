@@ -10,15 +10,19 @@ import (
 
 func TestOptions(t *testing.T) {
 	opts, err := parseOptions([]string{"-n", "OBS"})
-	if err != nil || opts.name != "OBS" || opts.percent != 25 || opts.interval != 5*time.Second {
+	if err != nil || opts.name != "OBS" || opts.percent != 25 || opts.interval != 5*time.Second || opts.allNames {
 		t.Fatalf("defaults: %+v, %v", opts, err)
 	}
 	opts, err = parseOptions([]string{"-n", "OBS", "-p", "0", "-s", "0.5"})
-	if err != nil || opts.percent != 0 || opts.interval != 500*time.Millisecond {
+	if err != nil || opts.percent != 0 || opts.interval != 500*time.Millisecond || opts.allNames {
 		t.Fatalf("explicit options: %+v, %v", opts, err)
 	}
+	opts, err = parseOptions([]string{})
+	if err != nil || opts.name != "" || opts.percent != 25 || opts.interval != 5*time.Second || !opts.allNames {
+		t.Fatalf("no -n option: %+v, %v", opts, err)
+	}
 	for _, args := range [][]string{
-		nil, {"-n", ""}, {"-n", " "}, {"-n", "OBS", "-p", "-1"},
+		{"-n", ""}, {"-n", " "}, {"-n", "OBS", "-p", "-1"},
 		{"-n", "OBS", "-p", "101"}, {"-n", "OBS", "-p", "NaN"},
 		{"-n", "OBS", "-s", "0"}, {"-n", "OBS", "-s", "Inf"},
 		{"-n", "OBS", "-s", "0.0000000001"}, {"-n", "OBS", "extra"},
@@ -69,7 +73,7 @@ func TestProcessNames(t *testing.T) {
 }
 
 func TestTransitions(t *testing.T) {
-	m := monitor{name: "OBS", threshold: 25, active: make(map[int]time.Time)}
+	m := monitor{name: "OBS", threshold: 25, allNames: false, active: make(map[int]time.Time)}
 	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	var out bytes.Buffer
 	observe := func(offset time.Duration, clients map[uint64]client) {
@@ -96,7 +100,7 @@ func TestTransitions(t *testing.T) {
 }
 
 func TestCounterDecreaseAndDuration(t *testing.T) {
-	m := monitor{name: "OBS", threshold: 25, active: make(map[int]time.Time)}
+	m := monitor{name: "OBS", threshold: 25, allNames: false, active: make(map[int]time.Time)}
 	var out bytes.Buffer
 	now := time.Now()
 	if err := m.observe(now, map[uint64]client{1: {1, "OBS", 5e9}}, &out); err != nil {
@@ -118,12 +122,29 @@ type failingWriter struct{}
 func (failingWriter) Write([]byte) (int, error) { return 0, fmt.Errorf("write failed") }
 
 func TestOutputError(t *testing.T) {
-	m := monitor{name: "OBS", threshold: 25, active: make(map[int]time.Time)}
+	m := monitor{name: "OBS", threshold: 25, allNames: false, active: make(map[int]time.Time)}
 	now := time.Now()
 	if err := m.observe(now, map[uint64]client{1: {1, "OBS", 0}}, failingWriter{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.observe(now.Add(time.Second), map[uint64]client{1: {1, "OBS", 1e9}}, failingWriter{}); err == nil {
 		t.Fatal("expected write error")
+	}
+}
+
+func TestAllNames(t *testing.T) {
+	m := monitor{name: "", threshold: 25, allNames: true, active: make(map[int]time.Time)}
+	var out bytes.Buffer
+	now := time.Now()
+	if err := m.observe(now, map[uint64]client{1: {10, "OBS", 1e9}, 2: {11, "Safari", 2e9}}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.observe(now.Add(time.Second), map[uint64]client{1: {10, "OBS", 1300000000}, 2: {11, "Safari", 3e9}}, &out); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "OBS (pid 10) GPU 30.00%: started") ||
+		!strings.Contains(got, "Safari (pid 11) GPU 100.00%: started") {
+		t.Fatalf("expected both processes to start, got: %s", got)
 	}
 }

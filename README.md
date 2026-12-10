@@ -9,8 +9,9 @@ go build -o obsduration .
 ./obsduration -n OBS -p 25 -s 5
 ```
 
-`-n` is required and must exactly match the executable's name (case-sensitive),
-as shown by `ps -axo pid,comm` (use the final path component). Each matching
+`-n` is optional; if specified, it must exactly match the executable's name
+(case-sensitive), as shown by `ps -axo pid,comm` (use the final path component).
+If not specified, all processes with GPU usage are monitored. Each matching
 process is monitored separately by PID.
 `-p` is a percentage from 0 to 100 (default 25); `-s` is a positive polling
 interval in seconds (default 5), and may be fractional. Interrupt the program

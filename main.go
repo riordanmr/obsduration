@@ -16,12 +16,13 @@ import (
 	"time"
 )
 
-const usage = "Usage: obsduration -n name [-p percent] [-s seconds]\n"
+const usage = "Usage: obsduration [-n name] [-p percent] [-s seconds]\n"
 
 type options struct {
 	name     string
 	percent  float64
 	interval time.Duration
+	allNames bool
 }
 
 func parseOptions(args []string) (options, error) {
@@ -33,13 +34,28 @@ func parseOptions(args []string) (options, error) {
 	if err := flags.Parse(args); err != nil {
 		return options{}, err
 	}
-	if flags.NArg() != 0 || strings.TrimSpace(*name) == "" ||
+	if flags.NArg() != 0 ||
 		math.IsNaN(*percent) || math.IsInf(*percent, 0) || *percent < 0 || *percent > 100 ||
 		math.IsNaN(*seconds) || math.IsInf(*seconds, 0) || *seconds < 1e-9 ||
 		*seconds >= float64(math.MaxInt64)/float64(time.Second) {
 		return options{}, errors.New("invalid arguments")
 	}
-	return options{*name, *percent, time.Duration(*seconds * float64(time.Second))}, nil
+	
+	var allNames bool
+	nameProvided := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "n" {
+			nameProvided = true
+		}
+	})
+	
+	trimmedName := strings.TrimSpace(*name)
+	if nameProvided && trimmedName == "" {
+		return options{}, errors.New("invalid arguments")
+	}
+	allNames = !nameProvided
+	
+	return options{trimmedName, *percent, time.Duration(*seconds * float64(time.Second)), allNames}, nil
 }
 
 // node is the subset of XML plist structure needed to read the registry.
@@ -189,6 +205,7 @@ func parseProcessNames(data string) (map[int]string, error) {
 type monitor struct {
 	name      string
 	threshold float64
+	allNames  bool
 	previous  map[uint64]client
 	last      time.Time
 	active    map[int]time.Time
@@ -204,11 +221,13 @@ func (m *monitor) observe(now time.Time, current map[uint64]client, out io.Write
 		return errors.New("non-positive sampling interval")
 	}
 	totals := make(map[int]float64)
+	pidToName := make(map[int]string)
 	for id, c := range current {
 		//fmt.Println(c.name)
-		if c.name != m.name {
+		if !m.allNames && c.name != m.name {
 			continue
 		}
+		pidToName[c.pid] = c.name
 		previous, found := m.previous[id]
 		delta := c.gpuTime
 		if found && previous.pid == c.pid && previous.name == c.name {
@@ -230,13 +249,14 @@ func (m *monitor) observe(now time.Time, current map[uint64]client, out io.Write
 		percent := gpuTime / float64(elapsed) * 100
 		start, active := m.active[pid]
 		stamp := now.Format("2006-01-02 15:04:05.00 -0700")
+		processName := pidToName[pid]
 		if percent > m.threshold && !active {
-			if _, err := fmt.Fprintf(out, "%s %s (pid %d) GPU %.2f%%: started\n", stamp, m.name, pid, percent); err != nil {
+			if _, err := fmt.Fprintf(out, "%s %s (pid %d) GPU %.2f%%: started\n", stamp, processName, pid, percent); err != nil {
 				return err
 			}
 			m.active[pid] = now
 		} else if percent <= m.threshold && active {
-			if _, err := fmt.Fprintf(out, "%s %s (pid %d) GPU %.2f%%: stopped; duration %s\n", stamp, m.name, pid, percent, formatDuration(now.Sub(start))); err != nil {
+			if _, err := fmt.Fprintf(out, "%s %s (pid %d) GPU %.2f%%: stopped; duration %s\n", stamp, processName, pid, percent, formatDuration(now.Sub(start))); err != nil {
 				return err
 			}
 			delete(m.active, pid)
@@ -256,7 +276,7 @@ func run(opts options, out io.Writer) error {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		return errors.New("Apple silicon macOS is required")
 	}
-	m := monitor{name: opts.name, threshold: opts.percent, active: make(map[int]time.Time)}
+	m := monitor{name: opts.name, threshold: opts.percent, allNames: opts.allNames, active: make(map[int]time.Time)}
 	for {
 		clients, err := sample()
 		if err != nil {
