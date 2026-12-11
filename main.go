@@ -259,7 +259,7 @@ func (m *monitor) observe(now time.Time, current map[uint64]client, out io.Write
 	for pid, gpuTime := range totals {
 		percent := gpuTime / float64(elapsed) * 100
 		start, active := m.active[pid]
-		stamp := now.Format("2006-01-02 15:04:05.00 -0700")
+		stamp := now.Format("2006-01-02 15:04:05.00")
 		processName := pidToName[pid]
 		if percent > m.threshold && !active {
 			if _, err := fmt.Fprintf(out, "%s %s (pid %d) GPU %.2f%%: started\n", stamp, processName, pid, percent); err != nil {
