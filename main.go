@@ -1,3 +1,11 @@
+// obsduration is a MacOS utility that monitors GPU usage of processes.
+// When a process makes heavy use of the GPU but then stops doing so,
+// obsduration notifies the user.
+// The purpose is to alert the user when a long-running image generation process
+// is complete.
+//
+// Mark Riordan and GitHub Copilot, December 2026.
+
 package main
 
 import (
@@ -40,7 +48,7 @@ func parseOptions(args []string) (options, error) {
 		*seconds >= float64(math.MaxInt64)/float64(time.Second) {
 		return options{}, errors.New("invalid arguments")
 	}
-	
+
 	var allNames bool
 	nameProvided := false
 	flags.Visit(func(f *flag.Flag) {
@@ -48,13 +56,13 @@ func parseOptions(args []string) (options, error) {
 			nameProvided = true
 		}
 	})
-	
+
 	trimmedName := strings.TrimSpace(*name)
 	if nameProvided && trimmedName == "" {
 		return options{}, errors.New("invalid arguments")
 	}
 	allNames = !nameProvided
-	
+
 	return options{trimmedName, *percent, time.Duration(*seconds * float64(time.Second)), allNames}, nil
 }
 
@@ -203,13 +211,13 @@ func parseProcessNames(data string) (map[int]string, error) {
 }
 
 type monitor struct {
-	name              string
-	threshold         float64
-	allNames          bool
-	previous          map[uint64]client
-	last              time.Time
-	active            map[int]time.Time
-	hadActiveBefore   bool
+	name            string
+	threshold       float64
+	allNames        bool
+	previous        map[uint64]client
+	last            time.Time
+	active          map[int]time.Time
+	hadActiveBefore bool
 }
 
 func (m *monitor) observe(now time.Time, current map[uint64]client, out io.Writer) error {
@@ -246,7 +254,7 @@ func (m *monitor) observe(now time.Time, current map[uint64]client, out io.Write
 			totals[pid] = 0
 		}
 	}
-	
+
 	var anyAboveThreshold bool
 	for pid, gpuTime := range totals {
 		percent := gpuTime / float64(elapsed) * 100
@@ -268,7 +276,7 @@ func (m *monitor) observe(now time.Time, current map[uint64]client, out io.Write
 			anyAboveThreshold = true
 		}
 	}
-	
+
 	// Emit beep if no processes are above threshold and we had active processes
 	if !anyAboveThreshold && len(m.active) == 0 && m.hadActiveBefore {
 		if err := beep(); err != nil {
@@ -276,7 +284,7 @@ func (m *monitor) observe(now time.Time, current map[uint64]client, out io.Write
 			fmt.Fprintf(os.Stderr, "obsduration: beep failed: %v\n", err)
 		}
 	}
-	
+
 	m.hadActiveBefore = anyAboveThreshold
 	m.previous, m.last = current, now
 	return nil
