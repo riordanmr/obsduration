@@ -24,13 +24,14 @@ import (
 	"time"
 )
 
-const usage = "Usage: obsduration [-n name] [-p percent] [-s seconds]\n"
+const usage = "Usage: obsduration [-n name] [-p percent] [-s seconds] [-g ignoreList]\n"
 
 type options struct {
 	name     string
 	percent  float64
 	interval time.Duration
 	allNames bool
+	ignored  map[string]bool
 }
 
 func parseOptions(args []string) (options, error) {
@@ -39,6 +40,7 @@ func parseOptions(args []string) (options, error) {
 	name := flags.String("n", "", "process name")
 	percent := flags.Float64("p", 25, "GPU percentage")
 	seconds := flags.Float64("s", 5, "poll interval in seconds")
+	ignoreList := flags.String("g", "", "comma-separated list of process names to ignore")
 	if err := flags.Parse(args); err != nil {
 		return options{}, err
 	}
@@ -63,7 +65,17 @@ func parseOptions(args []string) (options, error) {
 	}
 	allNames = !nameProvided
 
-	return options{trimmedName, *percent, time.Duration(*seconds * float64(time.Second)), allNames}, nil
+	ignored := make(map[string]bool)
+	if *ignoreList != "" {
+		for _, proc := range strings.Split(*ignoreList, ",") {
+			trimmed := strings.TrimSpace(proc)
+			if trimmed != "" {
+				ignored[trimmed] = true
+			}
+		}
+	}
+
+	return options{trimmedName, *percent, time.Duration(*seconds * float64(time.Second)), allNames, ignored}, nil
 }
 
 // node is the subset of XML plist structure needed to read the registry.
@@ -214,6 +226,7 @@ type monitor struct {
 	name            string
 	threshold       float64
 	allNames        bool
+	ignored         map[string]bool
 	previous        map[uint64]client
 	last            time.Time
 	active          map[int]time.Time
@@ -233,6 +246,9 @@ func (m *monitor) observe(now time.Time, current map[uint64]client, out io.Write
 	pidToName := make(map[int]string)
 	for id, c := range current {
 		//fmt.Println(c.name)
+		if m.ignored[c.name] {
+			continue
+		}
 		if !m.allNames && c.name != m.name {
 			continue
 		}
@@ -305,7 +321,7 @@ func run(opts options, out io.Writer) error {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		return errors.New("Apple silicon macOS is required")
 	}
-	m := monitor{name: opts.name, threshold: opts.percent, allNames: opts.allNames, active: make(map[int]time.Time)}
+	m := monitor{name: opts.name, threshold: opts.percent, allNames: opts.allNames, ignored: opts.ignored, active: make(map[int]time.Time)}
 	for {
 		clients, err := sample()
 		if err != nil {

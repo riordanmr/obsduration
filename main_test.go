@@ -10,16 +10,28 @@ import (
 
 func TestOptions(t *testing.T) {
 	opts, err := parseOptions([]string{"-n", "OBS"})
-	if err != nil || opts.name != "OBS" || opts.percent != 25 || opts.interval != 5*time.Second || opts.allNames {
+	if err != nil || opts.name != "OBS" || opts.percent != 25 || opts.interval != 5*time.Second || opts.allNames || len(opts.ignored) != 0 {
 		t.Fatalf("defaults: %+v, %v", opts, err)
 	}
 	opts, err = parseOptions([]string{"-n", "OBS", "-p", "0", "-s", "0.5"})
-	if err != nil || opts.percent != 0 || opts.interval != 500*time.Millisecond || opts.allNames {
+	if err != nil || opts.percent != 0 || opts.interval != 500*time.Millisecond || opts.allNames || len(opts.ignored) != 0 {
 		t.Fatalf("explicit options: %+v, %v", opts, err)
 	}
 	opts, err = parseOptions([]string{})
-	if err != nil || opts.name != "" || opts.percent != 25 || opts.interval != 5*time.Second || !opts.allNames {
+	if err != nil || opts.name != "" || opts.percent != 25 || opts.interval != 5*time.Second || !opts.allNames || len(opts.ignored) != 0 {
 		t.Fatalf("no -n option: %+v, %v", opts, err)
+	}
+	opts, err = parseOptions([]string{"-g", "ignore1,ignore2"})
+	if err != nil || len(opts.ignored) != 2 || !opts.ignored["ignore1"] || !opts.ignored["ignore2"] {
+		t.Fatalf("ignore list: %+v, %v", opts, err)
+	}
+	opts, err = parseOptions([]string{"-g", ""})
+	if err != nil || len(opts.ignored) != 0 {
+		t.Fatalf("empty ignore list: %+v, %v", opts, err)
+	}
+	opts, err = parseOptions([]string{"-g", "ignore1, ignore2 , ignore3"})
+	if err != nil || len(opts.ignored) != 3 || !opts.ignored["ignore1"] || !opts.ignored["ignore2"] || !opts.ignored["ignore3"] {
+		t.Fatalf("ignore list with spaces: %+v, %v", opts, err)
 	}
 	for _, args := range [][]string{
 		{"-n", ""}, {"-n", " "}, {"-n", "OBS", "-p", "-1"},
@@ -73,7 +85,7 @@ func TestProcessNames(t *testing.T) {
 }
 
 func TestTransitions(t *testing.T) {
-	m := monitor{name: "OBS", threshold: 25, allNames: false, active: make(map[int]time.Time), hadActiveBefore: false}
+	m := monitor{name: "OBS", threshold: 25, allNames: false, ignored: make(map[string]bool), active: make(map[int]time.Time), hadActiveBefore: false}
 	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	var out bytes.Buffer
 	observe := func(offset time.Duration, clients map[uint64]client) {
@@ -100,7 +112,7 @@ func TestTransitions(t *testing.T) {
 }
 
 func TestCounterDecreaseAndDuration(t *testing.T) {
-	m := monitor{name: "OBS", threshold: 25, allNames: false, active: make(map[int]time.Time), hadActiveBefore: false}
+	m := monitor{name: "OBS", threshold: 25, allNames: false, ignored: make(map[string]bool), active: make(map[int]time.Time), hadActiveBefore: false}
 	var out bytes.Buffer
 	now := time.Now()
 	if err := m.observe(now, map[uint64]client{1: {1, "OBS", 5e9}}, &out); err != nil {
@@ -122,7 +134,7 @@ type failingWriter struct{}
 func (failingWriter) Write([]byte) (int, error) { return 0, fmt.Errorf("write failed") }
 
 func TestOutputError(t *testing.T) {
-	m := monitor{name: "OBS", threshold: 25, allNames: false, active: make(map[int]time.Time), hadActiveBefore: false}
+	m := monitor{name: "OBS", threshold: 25, allNames: false, ignored: make(map[string]bool), active: make(map[int]time.Time), hadActiveBefore: false}
 	now := time.Now()
 	if err := m.observe(now, map[uint64]client{1: {1, "OBS", 0}}, failingWriter{}); err != nil {
 		t.Fatal(err)
@@ -133,7 +145,7 @@ func TestOutputError(t *testing.T) {
 }
 
 func TestAllNames(t *testing.T) {
-	m := monitor{name: "", threshold: 25, allNames: true, active: make(map[int]time.Time), hadActiveBefore: false}
+	m := monitor{name: "", threshold: 25, allNames: true, ignored: make(map[string]bool), active: make(map[int]time.Time), hadActiveBefore: false}
 	var out bytes.Buffer
 	now := time.Now()
 	if err := m.observe(now, map[uint64]client{1: {10, "OBS", 1e9}, 2: {11, "Safari", 2e9}}, &out); err != nil {
@@ -150,7 +162,7 @@ func TestAllNames(t *testing.T) {
 }
 
 func TestBeepOnAllStop(t *testing.T) {
-	m := monitor{name: "OBS", threshold: 25, allNames: false, active: make(map[int]time.Time), hadActiveBefore: false}
+	m := monitor{name: "OBS", threshold: 25, allNames: false, ignored: make(map[string]bool), active: make(map[int]time.Time), hadActiveBefore: false}
 	var out bytes.Buffer
 	now := time.Now()
 	
@@ -174,6 +186,37 @@ func TestBeepOnAllStop(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "stopped") {
 		t.Fatalf("expected stop message, got: %s", out.String())
+	}
+}
+
+func TestIgnoreList(t *testing.T) {
+	ignoredProcs := map[string]bool{"Safari": true, "Chrome": true}
+	m := monitor{name: "", threshold: 25, allNames: true, ignored: ignoredProcs, active: make(map[int]time.Time), hadActiveBefore: false}
+	var out bytes.Buffer
+	now := time.Now()
+	
+	// First observe: establish baseline with one ignored and one monitored process
+	if err := m.observe(now, map[uint64]client{
+		1: {10, "Safari", 1e9},      // ignored
+		2: {11, "OBS", 1e9},          // monitored
+	}, &out); err != nil {
+		t.Fatal(err)
+	}
+	
+	// Second observe: Safari exceeds threshold (should be ignored), OBS exceeds threshold (should be reported)
+	if err := m.observe(now.Add(time.Second), map[uint64]client{
+		1: {10, "Safari", 1300000000}, // ignored
+		2: {11, "OBS", 1300000000},    // monitored
+	}, &out); err != nil {
+		t.Fatal(err)
+	}
+	
+	got := out.String()
+	if strings.Contains(got, "Safari") {
+		t.Fatalf("Safari should be ignored, got: %s", got)
+	}
+	if !strings.Contains(got, "OBS") {
+		t.Fatalf("OBS should be monitored, got: %s", got)
 	}
 }
 
